@@ -5,11 +5,9 @@ import Intro from './components/Intro'
 import Planner from './pages/Planner'
 import Report from './pages/Report'
 
-// La intro solo sale una vez por sesión y no en los enlaces directos (por ejemplo, el QR de reportes).
+// La intro es la pantalla principal: sale siempre al abrir la página, salvo en enlaces directos
+// a otra sección (por ejemplo, el QR de reportes).
 function shouldShowIntro() {
-  try {
-    if (sessionStorage.getItem('intro-seen')) return false
-  } catch { /* sin almacenamiento: se muestra */ }
   return ['', '#', '#/'].includes(location.hash)
 }
 
@@ -22,10 +20,7 @@ const tab = ({ isActive }: { isActive: boolean }) =>
 
 export default function App() {
   const [intro, setIntro] = useState(shouldShowIntro)
-  const closeIntro = () => {
-    try { sessionStorage.setItem('intro-seen', '1') } catch { /* no pasa nada */ }
-    setIntro(false)
-  }
+  const closeIntro = () => setIntro(false)
   return (
     <HashRouter>
       {intro && <Intro onDone={closeIntro} />}

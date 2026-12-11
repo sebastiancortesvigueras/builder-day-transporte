@@ -7,13 +7,14 @@ import { Icon, modeIcon, modeName, shortLine, type IconName } from './icons'
 import RouteMap, { GHOST, type Ghost } from './RouteMap'
 
 // Animación de entrada en bucle: desde la vista de toda la ciudad, la cámara sigue el viaje de
-// Trabajo a Casa calculado por el planeador. En cada parada donde esperas un transporte el tiempo
-// se detiene un momento para que se lea qué sale, cuándo, cuánto esperas y qué pasa si lo pierdes.
+// Trabajo a Casa calculado por el planeador. Al llegar a cada parada donde esperas un transporte el
+// movimiento se alenta de forma suave (sin detenerse) para que se lea qué sale, cuándo, cuánto esperas
+// y qué pasa si lo pierdes.
 // Las rutas alternas (las que no tomas) se dibujan en violeta desde donde se separan de la tuya.
 // Se repite hasta que la persona pulsa "Planear mi viaje".
 
-const MOVE_MS = 5200 // ms de recorrido en movimiento
-const PAUSE_MS = 1300 // pausa en cada parada de conexión
+const ANIM_MS = 7200 // ms que dura el recorrido completo
+const SLOW = 0.22 // velocidad mínima (1 = normal) al llegar a una conexión: se alenta, nunca se detiene
 const HOLD = 2000 // ms que se queda el cuadro final antes de repetir
 const EMPTY: Reading[] = []
 
@@ -52,30 +53,37 @@ export default function Intro({ onDone }: { onDone: () => void }) {
   )
   const city = useCity(geo?.bounds)
 
-  // Línea de tiempo con pausas: el reloj del mundo se detiene cuando llegas a esperar un transporte.
+  // Línea de tiempo con velocidad variable: el recorrido se alenta suavemente cerca de cada conexión
+  // (campana gaussiana sobre la velocidad) y se acelera entre ellas. Nunca hay una pausa.
   const timeline = useMemo(() => {
     if (!best) return undefined
     const start = best.sim.start
     const tEnd = Math.max(best.sim.arrival, ...ghosts.map((g) => g.plan.sim.arrival))
-    const pauses = [
-      ...new Set(best.sim.legs.flatMap((l) => (l.kind === 'ride' ? [l.board - l.wait] : []))),
-    ].sort((a, b) => a - b)
-    const rate = MOVE_MS / (tEnd - start)
-    const anim = MOVE_MS + pauses.length * PAUSE_MS
+    const slowAt = [
+      ...new Set(best.sim.legs.flatMap((l) => (l.kind === 'ride' ? [l.board - l.wait + 1] : []))),
+    ]
+    const speed = (t: number) =>
+      1 - (1 - SLOW) * Math.max(0, ...slowAt.map((c) => Math.exp(-(((t - c) / 2.1) ** 2))))
+    // Costo acumulado (ms relativos) de recorrer la línea de tiempo a velocidad variable.
+    const STEP = 0.05
+    const n = Math.ceil((tEnd - start) / STEP)
+    const cost = new Float64Array(n + 1)
+    for (let i = 1; i <= n; i++) cost[i] = cost[i - 1] + STEP / speed(start + (i - 0.5) * STEP)
+    const total = cost[n]
     const simAt = (ms: number) => {
-      let acc = 0
-      let cur = start
-      for (const t of pauses) {
-        const move = (t - cur) * rate
-        if (ms < acc + move) return cur + (ms - acc) / rate
-        acc += move
-        if (ms < acc + PAUSE_MS) return t
-        acc += PAUSE_MS
-        cur = t
+      const target = clamp(ms / ANIM_MS) * total
+      let lo = 0
+      let hi = n
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1
+        if (cost[mid] < target) lo = mid + 1
+        else hi = mid
       }
-      return Math.min(tEnd, cur + (ms - acc) / rate)
+      const i = Math.max(1, lo)
+      const f = (target - cost[i - 1]) / (cost[i] - cost[i - 1] || 1)
+      return start + (i - 1 + clamp(f)) * STEP
     }
-    return { start, tEnd, anim, cycle: anim + HOLD, simAt }
+    return { start, tEnd, anim: ANIM_MS, cycle: ANIM_MS + HOLD, simAt }
   }, [best, ghosts])
 
   const ready = !!geo && !!city && !!timeline
@@ -109,11 +117,11 @@ export default function Intro({ onDone }: { onDone: () => void }) {
   const mine = Math.min(now, sim.arrival) // tu reloj se detiene cuando llegas
   const done = now >= sim.arrival
   const me = at(geo.track, now)
-  const fade = Math.min(1, clock / 350, (timeline.cycle - clock) / 450)
+  const fade = reduced ? 1 : Math.min(1, clock / 350, (timeline.cycle - clock) / 450)
 
   // Cámara: empieza cerca del viaje y se aleja hasta mostrar toda la ciudad, encuadrada entre el
   // encabezado y la barra inferior.
-  const TOP = 150
+  const TOP = 235
   const BOTTOM = 215
   const pad = 150
   const b = geo.bounds
@@ -179,13 +187,17 @@ export default function Intro({ onDone }: { onDone: () => void }) {
 
         {/* Encabezado: ruta, reloj, estado y aviso de cambio de ruta */}
         <div className="pointer-events-none absolute inset-x-0 top-0 bg-gradient-to-b from-void via-void/85 to-transparent px-5 pb-12 pt-5">
-          <p className="label flex items-center gap-2 text-neon">
+          <h1 className="glow font-display text-[17px] font-black uppercase leading-tight tracking-[0.14em] text-neon sm:text-2xl">
+            Planificador de Viaje
+            <span className="block text-[11px] font-bold tracking-[0.3em] text-ink sm:text-sm">con Transporte Público</span>
+          </h1>
+          <p className="label mt-3 flex items-center gap-2 text-neon">
             <Icon name="work" size={14} /> Trabajo <Icon name="arrow" size={12} />
             <Icon name="home" size={14} style={{ color: '#ff9f1c' }} />
             <span style={{ color: '#ff9f1c' }}>Casa</span>
           </p>
-          <div className="mt-1 flex items-end gap-3">
-            <p className="glow font-display text-5xl font-black tabular-nums tracking-wider text-neon">{fmtTime(Math.floor(mine))}</p>
+          <div className="mt-0.5 flex items-end gap-3">
+            <p className="glow font-display text-4xl font-black tabular-nums tracking-wider text-neon sm:text-5xl">{fmtTime(Math.floor(mine))}</p>
             <p className="pb-2 font-display text-sm tabular-nums text-mute">+{Math.floor(mine - sim.start)} min</p>
           </div>
           <p className="mt-1 flex min-h-5 items-center gap-2 text-sm text-ink">
