@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { QRCodeSVG } from 'qrcode.react'
 import { useNetwork, useOccupancy, useReadings } from '../lib/data'
-import { supabase } from '../lib/supabase'
+import { ensureSession, supabase } from '../lib/supabase'
 import {
   ARRIVAL_MARGIN,
   fmtTime,
@@ -246,9 +246,10 @@ function AiSummary({ net, plan: p }: { net: Network; plan: Plan }) {
   useEffect(() => {
     let live = true
     setText(undefined)
-    supabase.functions
-      .invoke('summarize', { body: { itinerary } })
+    ensureSession()
+      .then(() => supabase.functions.invoke('summarize', { body: { itinerary } }))
       .then(({ data, error }) => live && !error && data?.summary && setText(data.summary))
+      .catch(() => {})
     return () => { live = false }
   }, [itinerary])
 
