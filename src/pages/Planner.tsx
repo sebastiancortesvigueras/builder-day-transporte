@@ -1,32 +1,38 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { QRCodeSVG } from 'qrcode.react'
+import { Icon, LineBadge, OccupancyMeter, SEVERITY_COLOR, modeIcon, type IconName } from '../components/icons'
+import RouteMap, { GHOST, type Ghost } from '../components/RouteMap'
+import { useCity } from '../lib/city'
 import { useNetwork, useOccupancy, useReadings } from '../lib/data'
-import { ensureSession, supabase } from '../lib/supabase'
+import { buildGeo, fitCamera, networkGeometry, placeLabel, placeOption, PLACES, WALK_COLOR } from '../lib/geo'
 import {
-  ARRIVAL_MARGIN,
-  fmtTime,
-  parseTime,
-  plan,
-  worstScenario,
-  type Mode,
-  type Network,
-  type Plan,
-  type Scenario,
-  type Severity,
-  type SimLeg,
+  ARRIVAL_MARGIN, fmtTime, parseTime, plan, worstScenario,
+  type Mode, type Network, type Plan, type Scenario, type SimLeg,
 } from '../lib/planner'
+import { ensureSession, supabase } from '../lib/supabase'
 
-const SEV: Record<Severity, { dot: string; text: string; bg: string; label: string }> = {
-  green: { dot: 'bg-emerald-500', text: 'text-emerald-800', bg: 'bg-emerald-50', label: 'Poco riesgo' },
-  yellow: { dot: 'bg-amber-400', text: 'text-amber-800', bg: 'bg-amber-50', label: 'Riesgo medio' },
-  red: { dot: 'bg-red-500', text: 'text-red-800', bg: 'bg-red-50', label: 'Riesgo alto' },
-}
+const HOME = '#ff9f1c'
 
-function stationNames(net: Network) {
-  return [...new Set([...net.stops.values()].map((s) => s.name))]
-}
 const idsByName = (net: Network, name: string) =>
   [...net.stops.values()].filter((s) => s.name === name).map((s) => s.id)
+
+/** Paradas únicas por nombre; Trabajo y Casa primero. */
+function stationNames(net: Network) {
+  const all = [...new Set([...net.stops.values()].map((s) => s.name))]
+  return [...Object.keys(PLACES).filter((n) => all.includes(n)), ...all.filter((n) => !PLACES[n])]
+}
+
+function useWidth<T extends HTMLElement>() {
+  const ref = useRef<T>(null)
+  const [w, setW] = useState(600)
+  useEffect(() => {
+    if (!ref.current) return
+    const ro = new ResizeObserver(([e]) => setW(Math.round(e.contentRect.width) || 600))
+    ro.observe(ref.current)
+    return () => ro.disconnect()
+  }, [])
+  return [ref, w] as const
+}
 
 export default function Planner() {
   const { net, baseline, error } = useNetwork()
@@ -41,51 +47,59 @@ export default function Planner() {
     () => (net ? plan(net, idsByName(net, origin), idsByName(net, dest), parseTime(time), mode, occ) : []),
     [net, origin, dest, time, mode, occ],
   )
+  const bounds = useMemo(() => (net ? networkGeometry(net).bounds : undefined), [net])
+  const city = useCity(bounds)
 
-  if (error) return <p className="text-red-700">No se pudo cargar la red: {error}</p>
-  if (!net) return <p className="text-slate-500">Cargando la red…</p>
+  if (error) return <p className="text-stop">No se pudo cargar la red: {error}</p>
+  if (!net) return <p className="label animate-pulse text-neon">Cargando la red…</p>
 
   const names = stationNames(net)
   const best = plans[0]
 
   return (
     <div className="space-y-5">
-      <section className="grid grid-cols-2 gap-3 rounded-xl border border-slate-200 bg-white p-4 sm:grid-cols-4">
-        <Field label="Origen">
-          <select className="input" value={origin} onChange={(e) => setOrigin(e.target.value)}>
-            {names.map((n) => <option key={n}>{n}</option>)}
-          </select>
-        </Field>
-        <Field label="Destino">
-          <select className="input" value={dest} onChange={(e) => setDest(e.target.value)}>
-            {names.map((n) => <option key={n}>{n}</option>)}
-          </select>
-        </Field>
-        <Field label="Salgo a las">
-          <input className="input" type="time" value={time} onChange={(e) => setTime(e.target.value)} />
-        </Field>
-        <Field label="Modo">
-          <div className="flex overflow-hidden rounded-lg border border-slate-300 text-sm">
-            {(['fast', 'comfy'] as const).map((m) => (
-              <button
-                key={m}
-                onClick={() => setMode(m)}
-                className={`flex-1 px-2 py-2 ${mode === m ? 'bg-slate-900 text-white' : 'bg-white text-slate-700'}`}
-              >
-                {m === 'fast' ? 'Más rápido' : 'Más cómodo'}
-              </button>
-            ))}
+      <section className="panel space-y-4 p-4">
+        <div className="grid grid-cols-[1fr_auto_1fr] items-end gap-2">
+          <PlaceField label="Salgo de" icon={PLACES[origin]?.icon ?? 'pin'} value={origin} onChange={setOrigin} names={names} />
+          <button
+            onClick={() => { setOrigin(dest); setDest(origin) }}
+            className="mb-0.5 grid h-10 w-10 place-items-center rounded-full border border-neon/40 text-neon transition hover:bg-neon/15"
+            aria-label="Invertir origen y destino"
+          >
+            <Icon name="swap" size={18} />
+          </button>
+          <PlaceField label="Voy a" icon={PLACES[dest]?.icon ?? 'pin'} value={dest} onChange={setDest} names={names} accent={PLACES[dest]?.icon === 'home' ? HOME : undefined} />
+        </div>
+        <div className="grid grid-cols-[8.5rem_1fr] gap-3">
+          <label className="block">
+            <span className="label mb-1 flex items-center gap-1.5"><Icon name="clock" size={13} /> Salgo a las</span>
+            <input className="field font-display tabular-nums" type="time" value={time} onChange={(e) => setTime(e.target.value)} />
+          </label>
+          <div>
+            <span className="label mb-1 block">Modo</span>
+            <div className="grid grid-cols-2 gap-2">
+              {([['fast', 'bolt', 'Más rápido'], ['comfy', 'comfort', 'Más cómodo']] as const).map(([m, icon, text]) => (
+                <button
+                  key={m}
+                  onClick={() => setMode(m)}
+                  className={`flex items-center justify-center gap-2 rounded-xl border px-2 py-2.5 text-sm font-semibold transition ${
+                    mode === m
+                      ? 'border-neon bg-neon/15 text-neon shadow-[0_0_16px_rgba(34,211,238,.35)]'
+                      : 'border-neon/20 text-mute hover:border-neon/50'
+                  }`}
+                >
+                  <Icon name={icon} size={17} /> {text}
+                </button>
+              ))}
+            </div>
           </div>
-        </Field>
+        </div>
       </section>
-      <style>{`.input{width:100%;border:1px solid #cbd5e1;border-radius:.5rem;padding:.5rem;background:#fff;font-size:.875rem}`}</style>
 
       {!best ? (
-        <p className="rounded-xl border border-slate-200 bg-white p-4 text-slate-600">
-          No hay itinerario entre esas paradas en esta red de ejemplo.
-        </p>
+        <p className="panel p-4 text-mute">No hay itinerario entre esas paradas en esta red de ejemplo.</p>
       ) : (
-        <Itinerary net={net} plan={best} mode={mode} alternatives={plans.length - 1} />
+        <Itinerary net={net} plan={best} alts={plans.slice(1)} city={city} mode={mode} dest={dest} origin={origin} />
       )}
 
       <ShareReport />
@@ -93,138 +107,227 @@ export default function Planner() {
   )
 }
 
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
+function PlaceField({
+  label, icon, value, onChange, names, accent,
+}: { label: string; icon: IconName; value: string; onChange: (v: string) => void; names: string[]; accent?: string }) {
   return (
-    <label className="block text-xs font-medium text-slate-500">
-      <span className="mb-1 block">{label}</span>
-      {children}
+    <label className="block">
+      <span className="label mb-1 flex items-center gap-1.5" style={accent ? { color: accent } : undefined}>
+        <Icon name={icon} size={13} /> {label}
+      </span>
+      <select className="field" value={value} onChange={(e) => onChange(e.target.value)}
+        style={accent ? { borderColor: `${accent}66` } : undefined}>
+        {names.map((n) => <option key={n} value={n}>{placeOption(n)}</option>)}
+      </select>
     </label>
   )
 }
 
-function Itinerary({ net, plan: p, mode, alternatives }: { net: Network; plan: Plan; mode: Mode; alternatives: number }) {
+function Chip({ icon, children, color }: { icon: IconName; children: React.ReactNode; color?: string }) {
+  return (
+    <span className="inline-flex items-center gap-1.5 rounded-full border border-neon/25 bg-neon/5 px-2.5 py-1 text-xs text-ink"
+      style={color ? { borderColor: `${color}55`, color } : undefined}>
+      <Icon name={icon} size={14} /> {children}
+    </span>
+  )
+}
+
+function Itinerary({
+  net, plan: p, alts, city, mode, origin, dest,
+}: { net: Network; plan: Plan; alts: Plan[]; city: ReturnType<typeof useCity>; mode: Mode; origin: string; dest: string }) {
+  const alternatives = alts.length
   const worst = worstScenario(p)
-  const name = (id: string) => net.stops.get(id)!.name
-  const lineName = (id: string) => net.lines.get(id)!.name
-  const scenarioOf = (i: number) => p.scenarios.find((s) => s.legIndex === i)
   const s = p.summary
+  const toHome = PLACES[dest]?.icon === 'home'
+  const accent = toHome ? HOME : '#22d3ee'
+  const stopName = (id: string) => net.stops.get(id)!.name
+  const scenarioOf = (i: number) => p.scenarios.find((x) => x.legIndex === i)
 
   return (
     <>
-      <section className="rounded-xl border border-slate-200 bg-white p-4">
-        <p className="text-sm text-slate-500">Llegas a las</p>
-        <p className="text-4xl font-semibold tracking-tight">
-          {fmtTime(p.sim.arrival)} <span className="text-lg font-normal text-slate-500">(±{ARRIVAL_MARGIN} min)</span>
+      <section className="panel relative overflow-hidden p-5">
+        <div className="pointer-events-none absolute -right-10 -top-10 h-40 w-40 rounded-full opacity-30 blur-3xl" style={{ background: accent }} />
+        <p className="label" style={{ color: accent }}>Llegas a {placeLabel(dest)} a las</p>
+        <p className="glow font-display text-6xl font-black tabular-nums leading-tight" style={{ color: accent }}>
+          {fmtTime(p.sim.arrival)}
+          <span className="ml-2 text-base font-medium text-mute">±{ARRIVAL_MARGIN} min</span>
         </p>
-        <p className="mt-1 text-sm text-slate-600">
-          {s.total} min en total · {mode === 'comfy' ? 'priorizando ir menos apretado' : 'la llegada más temprana'}
-          {alternatives > 0 && ` · ${alternatives} alternativa${alternatives > 1 ? 's' : ''} descartada${alternatives > 1 ? 's' : ''}`}
-        </p>
+        <div className="mt-3 flex flex-wrap gap-2">
+          <Chip icon="clock">{s.total} min en total</Chip>
+          <Chip icon="walk">{s.walking} min caminando</Chip>
+          <Chip icon={mode === 'comfy' ? 'comfort' : 'bolt'}>{mode === 'comfy' ? 'Prioriza ir cómodo' : 'Llegada más temprana'}</Chip>
+          {alternatives > 0 && <Chip icon="swap">{alternatives} alternativa descartada</Chip>}
+        </div>
         <AiSummary net={net} plan={p} />
         {worst && worst.delay > 0 && (
-          <p className={`mt-3 rounded-lg px-3 py-2 text-sm ${SEV[worst.severity].bg} ${SEV[worst.severity].text}`}>
-            Tramo más delicado: <b>{lineName(worst.line)}</b>. Si lo pierdes, llegas {worst.delay} min más tarde.
+          <p className="mt-4 flex items-start gap-3 rounded-xl border px-3 py-2.5 text-sm"
+            style={{ borderColor: `${SEVERITY_COLOR[worst.severity]}66`, background: `${SEVERITY_COLOR[worst.severity]}12`, color: SEVERITY_COLOR[worst.severity] }}>
+            <Icon name="alert" size={20} className="mt-0.5 shrink-0" />
+            <span>
+              Tramo más delicado: <b>{net.lines.get(worst.line)!.name}</b>. Si lo pierdes, llegas{' '}
+              <b>{worst.delay} min</b> más tarde.
+            </span>
           </p>
         )}
       </section>
 
-      <section className="space-y-2">
-        <h2 className="text-sm font-semibold text-slate-700">Detalle por tramo</h2>
-        <ol className="space-y-2">
+      <MapCard net={net} plan={p} alts={alts} city={city} origin={origin} dest={dest} />
+
+      <section>
+        <h2 className="label mb-3 flex items-center gap-2 text-neon"><Icon name="pin" size={14} /> Tu viaje, tramo por tramo</h2>
+        <ol className="space-y-3">
+          <Endpoint icon={PLACES[origin]?.icon ?? 'pin'} color="#22d3ee" time={p.sim.start} text={`Sales de ${placeLabel(origin)}`} />
           {p.sim.legs.map((leg, i) => (
-            <Leg key={i} leg={leg} net={net} name={name} lineName={lineName} scenario={scenarioOf(i)} />
+            <Leg key={i} leg={leg} net={net} stopName={stopName} scenario={scenarioOf(i)} />
           ))}
-          <li className="rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm">
-            <b>{fmtTime(p.sim.arrival)}</b> Llegas a {name(p.sim.legs[p.sim.legs.length - 1].to)}.
-          </li>
+          <Endpoint icon={PLACES[dest]?.icon ?? 'flag'} color={accent} time={p.sim.arrival} text={`Llegas a ${placeLabel(dest)}`} />
         </ol>
       </section>
 
-      <section className="rounded-xl border border-slate-200 bg-white p-4">
-        <h2 className="mb-2 text-sm font-semibold text-slate-700">Resumen</h2>
-        <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-sm">
-          <Row k="Esperando" v={s.waiting} />
-          <Row k="En transporte" v={s.riding} />
-          <Row k="Caminando" v={s.walking} />
-          <Row k="Hasta terminar de usar transportes" v={s.untilLastRide} />
-          <Row k="Total hasta el destino" v={s.total} bold />
-        </dl>
-      </section>
+      {alts.length > 0 && <Alternatives net={net} base={p} alts={alts} />}
+
+      <Summary plan={p} />
     </>
   )
 }
 
-function Row({ k, v, bold }: { k: string; v: number; bold?: boolean }) {
+function MapCard({ net, plan: p, alts, city, origin, dest }: { net: Network; plan: Plan; alts: Plan[]; city: ReturnType<typeof useCity>; origin: string; dest: string }) {
+  const [ref, width] = useWidth<HTMLDivElement>()
+  const geo = useMemo(() => buildGeo(net, p), [net, p])
+  const ghosts = useMemo<Ghost[]>(
+    () => alts.map((a) => ({ geo: buildGeo(net, a), plan: a, delay: a.sim.arrival - p.sim.arrival })),
+    [net, p, alts],
+  )
+  const aspect = width < 480 ? 0.95 : 0.62
+  const cam = useMemo(
+    () => fitCamera([...geo.track, ...ghosts.flatMap((g) => g.geo.track)], aspect, 120),
+    [geo, ghosts, aspect],
+  )
+  const lines = [...new Set(p.sim.legs.flatMap((l) => (l.kind === 'ride' ? [l.line] : [])))]
   return (
-    <>
-      <dt className={bold ? 'font-semibold' : 'text-slate-600'}>{k}</dt>
-      <dd className={`text-right tabular-nums ${bold ? 'font-semibold' : ''}`}>{v} min</dd>
-    </>
+    <section className="panel overflow-hidden">
+      <div ref={ref} className="relative" style={{ aspectRatio: `1 / ${aspect}` }}>
+        <RouteMap net={net} geo={geo} plan={p} city={city} cam={cam} u={cam.vw / width} now={p.sim.arrival + 1} ghosts={ghosts}
+          className="absolute inset-0 h-full w-full" />
+        <div className="absolute left-3 top-3 flex flex-wrap gap-x-3 gap-y-1 rounded-lg bg-void/80 px-2.5 py-1.5 text-xs backdrop-blur">
+          {lines.map((id) => {
+            const l = net.lines.get(id)!
+            return <LineBadge key={id} mode={l.mode} color={l.color} label={l.name} size="sm" />
+          })}
+          <span className="inline-flex items-center gap-1.5 text-mute"><Icon name="walk" size={14} style={{ color: WALK_COLOR }} /> Caminata</span>
+          {ghosts.length > 0 && (
+            <span className="inline-flex items-center gap-1.5" style={{ color: GHOST }}>
+              <span className="h-0.5 w-5 rounded" style={{ background: `repeating-linear-gradient(90deg, ${GHOST} 0 4px, transparent 4px 7px)` }} /> Alterna
+            </span>
+          )}
+        </div>
+        <p className="absolute bottom-2 right-3 text-[10px] uppercase tracking-widest text-mute">
+          {placeLabel(origin)} → {placeLabel(dest)}
+        </p>
+      </div>
+    </section>
   )
 }
 
-function Leg({
-  leg, net, name, lineName, scenario,
-}: {
-  leg: SimLeg
-  net: Network
-  name: (id: string) => string
-  lineName: (id: string) => string
-  scenario?: Scenario
-}) {
+function Endpoint({ icon, color, time, text }: { icon: IconName; color: string; time: number; text: string }) {
+  return (
+    <li className="flex items-center gap-3 px-1">
+      <span className="grid h-10 w-10 place-items-center rounded-full border-2 bg-void"
+        style={{ borderColor: color, color, boxShadow: `0 0 16px ${color}77` }}>
+        <Icon name={icon} size={20} />
+      </span>
+      <span className="font-display text-lg font-bold tabular-nums" style={{ color }}>{fmtTime(time)}</span>
+      <span className="text-sm text-ink">{text}</span>
+    </li>
+  )
+}
+
+function Leg({ leg, net, stopName, scenario }: { leg: SimLeg; net: Network; stopName: (id: string) => string; scenario?: Scenario }) {
   if (leg.kind === 'walk') {
+    const fromLine = net.lines.get(net.stops.get(leg.from)!.line_id)!
+    const toLine = net.lines.get(net.stops.get(leg.to)!.line_id)!
     return (
-      <li className="rounded-xl border border-dashed border-slate-300 bg-white px-4 py-3 text-sm text-slate-600">
-        <b className="text-slate-900">{fmtTime(leg.start)}</b> Camina {leg.minutes} min de {name(leg.from)} (
-        {lineName(net.stops.get(leg.from)!.line_id)}) a {name(leg.to)} ({lineName(net.stops.get(leg.to)!.line_id)}).
+      <li className="ml-5 flex items-center gap-3 border-l-2 border-dashed py-1 pl-6 text-sm text-mute" style={{ borderColor: `${WALK_COLOR}66` }}>
+        <Icon name="walk" size={20} style={{ color: WALK_COLOR }} />
+        <span>
+          <b className="text-ink">Camina {leg.minutes} min</b> · transbordo de <span style={{ color: fromLine.color }}>{fromLine.name}</span> a{' '}
+          <span style={{ color: toLine.color }}>{toLine.name}</span>
+        </span>
       </li>
     )
   }
   const line = net.lines.get(leg.line)!
+  const sevColor = scenario ? SEVERITY_COLOR[scenario.severity] : line.color
   return (
-    <li className="rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm">
-      <p>
-        <b>{fmtTime(leg.board)}</b> Sube a{' '}
-        <span className="rounded px-1.5 py-0.5 font-medium text-white" style={{ background: line.color }}>
-          {lineName(leg.line)}
-        </span>{' '}
-        en {name(leg.from)}
-        {leg.wait > 0 && <span className="text-slate-500"> (esperas {leg.wait} min)</span>}
+    <li className="panel ml-5 space-y-3 p-4" style={{ borderLeft: `3px solid ${line.color}`, boxShadow: `0 0 22px ${line.color}22` }}>
+      <div className="flex items-center justify-between gap-3">
+        <LineBadge mode={line.mode} color={line.color} label={line.name} />
+        <span className="font-display text-2xl font-bold tabular-nums" style={{ color: line.color }}>{fmtTime(leg.board)}</span>
+      </div>
+      <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+        <span>Sube en <b>{stopName(leg.from)}</b></span>
+        {leg.wait > 0 && <Chip icon="hourglass">esperas {leg.wait} min</Chip>}
       </p>
-      <p className="text-slate-600">
-        Va al <b className={leg.pct > 50 ? 'text-red-700' : 'text-emerald-700'}>{leg.pct}%</b> · baja en{' '}
-        {name(leg.to)} a las {fmtTime(leg.alight)} ({leg.onboard} min)
+      <OccupancyMeter pct={leg.pct} />
+      <p className="flex items-center gap-2 text-sm text-mute">
+        <Icon name={modeIcon(line.mode)} size={16} style={{ color: line.color }} />
+        <span>Baja en <b className="text-ink">{stopName(leg.to)}</b> a las <b className="text-ink">{fmtTime(leg.alight)}</b> · {leg.onboard} min a bordo</span>
       </p>
       {scenario && (
-        <p className={`mt-2 flex items-start gap-2 rounded-lg px-3 py-2 ${SEV[scenario.severity].bg} ${SEV[scenario.severity].text}`}>
-          <span className={`mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full ${SEV[scenario.severity].dot}`} />
-          <span>
-            Si lo pierdes: el siguiente sale a las {fmtTime(scenario.nextBoard)}
-            {scenario.delay > 0 ? `, llegas ${scenario.delay} min más tarde.` : ' y llegas a la misma hora.'}
-            {scenario.letPass && (
-              <b className="mt-1 block">
-                Conviene dejarlo pasar: va lleno y el siguiente va al {scenario.nextPct}%
-                {scenario.delay > 0 ? ` (+${scenario.delay} min)` : ' sin costo de tiempo'}.
-              </b>
-            )}
-          </span>
-        </p>
+        <div className="space-y-2">
+          <p className="flex items-center gap-2 rounded-lg border px-3 py-2 text-sm"
+            style={{ borderColor: `${sevColor}55`, background: `${sevColor}12`, color: sevColor }}>
+            <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: sevColor, boxShadow: `0 0 8px ${sevColor}` }} />
+            <span>
+              Si lo pierdes: el siguiente sale a las <b>{fmtTime(scenario.nextBoard)}</b>
+              {scenario.delay > 0 ? <> y llegas <b>{scenario.delay} min</b> más tarde.</> : ' y llegas a la misma hora.'}
+            </span>
+          </p>
+          {scenario.letPass && (
+            <p className="flex items-center gap-2 rounded-lg border border-go/60 bg-go/10 px-3 py-2 text-sm font-semibold text-go shadow-[0_0_14px_rgba(44,255,138,.25)]">
+              <Icon name="check" size={18} className="shrink-0" />
+              <span>
+                Déjalo pasar: va lleno y el siguiente va al {scenario.nextPct}%
+                {scenario.delay > 0 ? ` (+${scenario.delay} min)` : ', sin perder tiempo'}.
+              </span>
+            </p>
+          )}
+        </div>
       )}
     </li>
   )
 }
 
-function ShareReport() {
-  const url = `${location.href.split('#')[0]}#/reportar`
+function Summary({ plan: p }: { plan: Plan }) {
+  const s = p.summary
+  const rows: { icon: IconName; label: string; v: number; color: string }[] = [
+    { icon: 'hourglass', label: 'Esperando', v: s.waiting, color: '#ffd84a' },
+    { icon: 'bus', label: 'En transporte', v: s.riding, color: '#22d3ee' },
+    { icon: 'walk', label: 'Caminando', v: s.walking, color: WALK_COLOR },
+    { icon: 'flag', label: 'Hasta terminar de usar transportes', v: s.untilLastRide, color: '#2f8bff' },
+  ]
   return (
-    <section className="flex items-center gap-4 rounded-xl border border-slate-200 bg-white p-4">
-      <QRCodeSVG value={url} size={96} />
-      <div className="text-sm">
-        <p className="font-semibold">¿Vas en un transporte lleno?</p>
-        <p className="text-slate-600">
-          Escanea y repórtalo: el itinerario se recalcula en todos los celulares al instante.
-        </p>
+    <section className="panel space-y-4 p-5">
+      <h2 className="label flex items-center gap-2 text-neon"><Icon name="clock" size={14} /> Resumen del viaje</h2>
+      <div className="flex h-4 overflow-hidden rounded-full bg-white/5">
+        {[rows[0], rows[1], rows[2]].map((r) => (
+          <div key={r.label} style={{ width: `${(r.v / s.total) * 100}%`, background: r.color, boxShadow: `0 0 10px ${r.color}88` }} title={`${r.label}: ${r.v} min`} />
+        ))}
       </div>
+      <ul className="space-y-2.5">
+        {rows.map((r) => (
+          <li key={r.label} className="flex items-center gap-3 text-sm">
+            <Icon name={r.icon} size={18} style={{ color: r.color }} />
+            <span className="flex-1 text-mute">{r.label}</span>
+            <span className="font-display font-bold tabular-nums">{r.v} min</span>
+          </li>
+        ))}
+        <li className="flex items-center gap-3 border-t border-neon/20 pt-3">
+          <Icon name="home" size={20} style={{ color: HOME }} />
+          <span className="flex-1 font-semibold">Total hasta el destino</span>
+          <span className="glow font-display text-xl font-black tabular-nums" style={{ color: HOME }}>{s.total} min</span>
+        </li>
+      </ul>
     </section>
   )
 }
@@ -254,5 +357,68 @@ function AiSummary({ net, plan: p }: { net: Network; plan: Plan }) {
   }, [itinerary])
 
   if (!text) return null
-  return <p className="mt-3 rounded-lg bg-slate-100 px-3 py-2 text-sm text-slate-800">✨ {text}</p>
+  return (
+    <p className="mt-4 flex items-start gap-2.5 rounded-xl border border-neon/30 bg-neon/5 px-3 py-2.5 text-sm text-ink">
+      <Icon name="sparkle" size={18} className="mt-0.5 shrink-0 text-neon" /> {text}
+    </p>
+  )
+}
+
+function ShareReport() {
+  const url = `${location.href.split('#')[0]}#/reportar`
+  return (
+    <section className="panel flex items-center gap-4 p-4">
+      <div className="rounded-xl bg-white p-2 shadow-[0_0_22px_rgba(34,211,238,.45)]">
+        <QRCodeSVG value={url} size={92} />
+      </div>
+      <div className="text-sm">
+        <p className="mb-1 flex items-center gap-2 font-display text-sm font-bold tracking-wide text-neon">
+          <Icon name="users" size={18} /> ¿VAS EN UN TRANSPORTE LLENO?
+        </p>
+        <p className="text-mute">Escanea y repórtalo: el itinerario se recalcula en todos los celulares al instante.</p>
+      </div>
+    </section>
+  )
+}
+
+function Alternatives({ net, base, alts }: { net: Network; base: Plan; alts: Plan[] }) {
+  return (
+    <section className="space-y-3">
+      <h2 className="label flex items-center gap-2" style={{ color: GHOST }}>
+        <Icon name="swap" size={14} /> Otras rutas posibles (no las tomas)
+      </h2>
+      {alts.map((a, i) => {
+        const delay = a.sim.arrival - base.sim.arrival
+        const rides = a.sim.legs.flatMap((l) => (l.kind === 'ride' ? [net.lines.get(l.line)!] : []))
+        return (
+          <div key={i} className="rounded-2xl border border-dashed p-4"
+            style={{ borderColor: `${GHOST}77`, background: `${GHOST}0f` }}>
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                {rides.map((l, j) => (
+                  <span key={j} className="flex items-center gap-2">
+                    {j > 0 && <Icon name="arrow" size={12} className="text-mute" />}
+                    <LineBadge mode={l.mode} color={l.color} label={l.name} size="sm" />
+                  </span>
+                ))}
+              </div>
+              <span className="font-display text-xl font-bold tabular-nums" style={{ color: GHOST }}>{fmtTime(a.sim.arrival)}</span>
+            </div>
+            <p className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-mute">
+              <span style={{ color: GHOST }} className="font-semibold">
+                {delay > 0 ? `+${delay} min más tarde` : `${Math.abs(delay)} min antes`}
+              </span>
+              <span>{a.summary.walking} min caminando</span>
+              <span>{a.summary.waiting} min esperando</span>
+              {a.crowdedMinutes > 0 ? (
+                <span className="flex items-center gap-1 text-stop"><Icon name="users" size={14} /> {a.crowdedMinutes} min en transporte lleno</span>
+              ) : (
+                <span className="flex items-center gap-1 text-go"><Icon name="check" size={14} /> sin transporte lleno</span>
+              )}
+            </p>
+          </div>
+        )
+      })}
+    </section>
+  )
 }

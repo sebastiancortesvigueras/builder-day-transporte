@@ -1,5 +1,64 @@
 @import "tailwindcss";
 
+@theme {
+  --color-void: #020611;
+  --color-panel: #07122a;
+  --color-neon: #22d3ee;
+  --color-ink: #e6f6ff;
+  --color-mute: #7fa3c0;
+  --color-go: #2cff8a;
+  --color-warn: #ffd84a;
+  --color-stop: #ff4d6d;
+  --font-display: "Orbitron", ui-sans-serif, system-ui, sans-serif;
+}
+
+:root {
+  color-scheme: dark;
+}
+
 body {
-  @apply bg-slate-50 text-slate-900 antialiased;
+  background: var(--color-void);
+  color: var(--color-ink);
+  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  min-height: 100dvh;
+  background-image:
+    radial-gradient(ellipse at 50% -10%, rgba(34, 211, 238, 0.16), transparent 55%),
+    linear-gradient(rgba(34, 211, 238, 0.055) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(34, 211, 238, 0.055) 1px, transparent 1px);
+  background-size: auto, 46px 46px, 46px 46px;
+  background-attachment: fixed;
+}
+
+@layer components {
+  .panel {
+    background: linear-gradient(180deg, rgba(10, 26, 58, 0.8), rgba(4, 11, 28, 0.82));
+    border: 1px solid rgba(34, 211, 238, 0.28);
+    border-radius: 16px;
+    box-shadow: 0 0 22px rgba(34, 211, 238, 0.08), inset 0 0 28px rgba(34, 211, 238, 0.04);
+    backdrop-filter: blur(6px);
+  }
+  .field {
+    width: 100%;
+    appearance: none;
+    border-radius: 12px;
+    border: 1px solid rgba(34, 211, 238, 0.3);
+    background: rgba(2, 8, 22, 0.85);
+    padding: 0.6rem 0.75rem;
+    font-size: 0.9rem;
+    color: var(--color-ink);
+    outline: none;
+  }
+  .field:focus {
+    border-color: var(--color-neon);
+    box-shadow: 0 0 0 3px rgba(34, 211, 238, 0.2);
+  }
+  .glow {
+    text-shadow: 0 0 14px currentColor;
+  }
+  .label {
+    font-size: 0.65rem;
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+    color: var(--color-mute);
+  }
 }
