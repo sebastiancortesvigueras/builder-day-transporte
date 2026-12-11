@@ -12,6 +12,13 @@ Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors })
   if (req.method !== 'POST') return json({ error: 'Método no permitido' }, 405)
 
+  // Exige una sesión real (anónima o no): la llave publishable sola no basta.
+  const bearer = req.headers.get('Authorization') ?? ''
+  const who = await fetch(`${Deno.env.get('SUPABASE_URL')}/auth/v1/user`, {
+    headers: { Authorization: bearer, apikey: Deno.env.get('SUPABASE_ANON_KEY') ?? '' },
+  })
+  if (!who.ok) return json({ error: 'Se requiere una sesión' }, 401)
+
   const key = Deno.env.get('ANTHROPIC_API_KEY')
   if (!key) return json({ error: 'Falta ANTHROPIC_API_KEY' }, 500)
 
