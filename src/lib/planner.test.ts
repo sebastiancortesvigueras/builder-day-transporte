@@ -93,4 +93,16 @@ describe('planeador', () => {
     const b = plan(net, ['L1-norte'], ['R3-destino'], start, 'comfy', empty)[0]
     expect(b.route).toEqual(a.route)
   })
+
+  it('efecto en cadena: perder la Línea 1 mueve al Metro pero no a la Ruta 3', () => {
+    const [best] = plan(net, ['L1-norte'], ['R3-destino'], start, 'fast', occ)
+    const l1 = best.scenarios.find((s) => s.line === 'L1')!
+    expect(l1.nextWait).toBe(6)
+    expect(l1.chain.map((c) => [c.line, fmtTime(c.board), fmtTime(c.newBoard)])).toEqual([['M2', '7:23', '7:27']])
+    expect(fmtTime(l1.newArrival)).toBe('7:55')
+    const r3 = best.scenarios.find((s) => s.line === 'R3')!
+    expect(r3.chain).toEqual([])
+    expect(r3.nextWait).toBe(12)
+    expect(fmtTime(r3.newArrival)).toBe('8:07')
+  })
 })

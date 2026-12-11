@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { QRCodeSVG } from 'qrcode.react'
-import { Icon, LineBadge, OccupancyMeter, SEVERITY_COLOR, modeIcon, type IconName } from '../components/icons'
+import { Icon, LineBadge, MODE_HINT, SEVERITY_COLOR, modeIcon, modeName, shortLine, type IconName } from '../components/icons'
 import RouteMap, { GHOST, type Ghost } from '../components/RouteMap'
 import { useCity } from '../lib/city'
 import { useNetwork, useOccupancy, useReadings } from '../lib/data'
@@ -247,12 +247,17 @@ function Leg({ leg, net, stopName, scenario }: { leg: SimLeg; net: Network; stop
     const fromLine = net.lines.get(net.stops.get(leg.from)!.line_id)!
     const toLine = net.lines.get(net.stops.get(leg.to)!.line_id)!
     return (
-      <li className="ml-5 flex items-center gap-3 border-l-2 border-dashed py-1 pl-6 text-sm text-mute" style={{ borderColor: `${WALK_COLOR}66` }}>
-        <Icon name="walk" size={20} style={{ color: WALK_COLOR }} />
-        <span>
-          <b className="text-ink">Camina {leg.minutes} min</b> · transbordo de <span style={{ color: fromLine.color }}>{fromLine.name}</span> a{' '}
-          <span style={{ color: toLine.color }}>{toLine.name}</span>
-        </span>
+      <li className="ml-5 rounded-xl border border-warn/70 bg-warn/10 px-4 py-3 shadow-[0_0_18px_rgba(255,216,74,.25)]">
+        <p className="flex items-center gap-2 font-display text-[11px] font-bold tracking-widest text-warn">
+          <Icon name="swap" size={16} /> CAMBIO DE RUTA
+        </p>
+        <p className="mt-1.5 flex items-center gap-2 text-sm">
+          <Icon name="walk" size={20} style={{ color: WALK_COLOR }} />
+          <span>
+            Camina <b>{leg.minutes} min</b> de <b style={{ color: fromLine.color }}>{modeName(fromLine.mode)}</b> a{' '}
+            <b style={{ color: toLine.color }}>{modeName(toLine.mode)}</b>
+          </span>
+        </p>
       </li>
     )
   }
@@ -260,38 +265,82 @@ function Leg({ leg, net, stopName, scenario }: { leg: SimLeg; net: Network; stop
   const sevColor = scenario ? SEVERITY_COLOR[scenario.severity] : line.color
   return (
     <li className="panel ml-5 space-y-3 p-4" style={{ borderLeft: `3px solid ${line.color}`, boxShadow: `0 0 22px ${line.color}22` }}>
-      <div className="flex items-center justify-between gap-3">
-        <LineBadge mode={line.mode} color={line.color} label={line.name} />
-        <span className="font-display text-2xl font-bold tabular-nums" style={{ color: line.color }}>{fmtTime(leg.board)}</span>
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <LineBadge mode={line.mode} color={line.color} label={`${modeName(line.mode)} · ${shortLine(line.name)}`} />
+          <p className="mt-1 pl-10 text-xs text-mute">{MODE_HINT[line.mode]}</p>
+        </div>
+        <div className="text-right">
+          <p className="label">Sale a las</p>
+          <p className="font-display text-3xl font-bold tabular-nums leading-none" style={{ color: line.color }}>{fmtTime(leg.board)}</p>
+        </div>
       </div>
-      <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+
+      <p className="flex flex-wrap items-center gap-x-3 gap-y-2 text-sm">
         <span>Sube en <b>{stopName(leg.from)}</b></span>
-        {leg.wait > 0 && <Chip icon="hourglass">esperas {leg.wait} min</Chip>}
+        {leg.wait > 0 ? (
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-warn/60 bg-warn/10 px-2.5 py-1 text-xs font-semibold text-warn">
+            <Icon name="hourglass" size={14} /> esperas {leg.wait} min
+          </span>
+        ) : (
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-go/50 bg-go/10 px-2.5 py-1 text-xs font-semibold text-go">
+            <Icon name="check" size={14} /> sin espera
+          </span>
+        )}
+        {leg.pct > 80 && (
+          <span className="inline-flex items-center gap-1.5 text-xs text-stop"><Icon name="users" size={14} /> suele ir lleno</span>
+        )}
       </p>
-      <OccupancyMeter pct={leg.pct} />
+
       <p className="flex items-center gap-2 text-sm text-mute">
         <Icon name={modeIcon(line.mode)} size={16} style={{ color: line.color }} />
         <span>Baja en <b className="text-ink">{stopName(leg.to)}</b> a las <b className="text-ink">{fmtTime(leg.alight)}</b> · {leg.onboard} min a bordo</span>
       </p>
+
       {scenario && (
-        <div className="space-y-2">
-          <p className="flex items-center gap-2 rounded-lg border px-3 py-2 text-sm"
-            style={{ borderColor: `${sevColor}55`, background: `${sevColor}12`, color: sevColor }}>
-            <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: sevColor, boxShadow: `0 0 8px ${sevColor}` }} />
-            <span>
-              Si lo pierdes: el siguiente sale a las <b>{fmtTime(scenario.nextBoard)}</b>
-              {scenario.delay > 0 ? <> y llegas <b>{scenario.delay} min</b> más tarde.</> : ' y llegas a la misma hora.'}
-            </span>
+        <div className="space-y-2 rounded-xl border px-3.5 py-3 text-sm"
+          style={{ borderColor: `${sevColor}55`, background: `${sevColor}0f` }}>
+          <p className="flex items-center gap-2 font-display text-[11px] font-bold tracking-widest" style={{ color: sevColor }}>
+            <span className="h-2.5 w-2.5 rounded-full" style={{ background: sevColor, boxShadow: `0 0 8px ${sevColor}` }} />
+            SI LO PIERDES
           </p>
-          {scenario.letPass && (
-            <p className="flex items-center gap-2 rounded-lg border border-go/60 bg-go/10 px-3 py-2 text-sm font-semibold text-go shadow-[0_0_14px_rgba(44,255,138,.25)]">
-              <Icon name="check" size={18} className="shrink-0" />
-              <span>
-                Déjalo pasar: va lleno y el siguiente va al {scenario.nextPct}%
-                {scenario.delay > 0 ? ` (+${scenario.delay} min)` : ', sin perder tiempo'}.
-              </span>
+          <p className="flex items-center gap-2">
+            <Icon name="clock" size={16} className="shrink-0" style={{ color: sevColor }} />
+            <span>El siguiente sale a las <b>{fmtTime(scenario.nextBoard)}</b> <span className="text-mute">({scenario.nextWait} min después)</span></span>
+          </p>
+          {scenario.chain.length > 0 ? (
+            <div className="flex items-start gap-2">
+              <Icon name="swap" size={16} className="mt-0.5 shrink-0 text-warn" />
+              <div>
+                <p className="text-mute">Se mueven tus siguientes transportes:</p>
+                <ul className="mt-1 space-y-0.5">
+                  {scenario.chain.map((c) => {
+                    const cl = net.lines.get(c.line)!
+                    return (
+                      <li key={c.legIndex} className="flex items-center gap-2">
+                        <span style={{ color: cl.color }}>{modeName(cl.mode)} · {shortLine(cl.name)}</span>
+                        <span className="tabular-nums text-mute line-through">{fmtTime(c.board)}</span>
+                        <Icon name="arrow" size={12} className="text-mute" />
+                        <b className="tabular-nums text-warn">{fmtTime(c.newBoard)}</b>
+                      </li>
+                    )
+                  })}
+                </ul>
+              </div>
+            </div>
+          ) : (
+            <p className="flex items-center gap-2 text-mute">
+              <Icon name="check" size={16} className="shrink-0 text-go" /> No cambia la hora de tus demás transportes.
             </p>
           )}
+          <p className="flex items-center gap-2 border-t pt-2 font-semibold" style={{ borderColor: `${sevColor}33`, color: sevColor }}>
+            <Icon name="flag" size={16} className="shrink-0" />
+            {scenario.delay > 0 ? (
+              <span>Llegas a las {fmtTime(scenario.newArrival)} · {scenario.delay} min más tarde</span>
+            ) : (
+              <span>Llegas a las {fmtTime(scenario.newArrival)} · a la misma hora</span>
+            )}
+          </p>
         </div>
       )}
     </li>
@@ -340,7 +389,7 @@ function AiSummary({ net, plan: p }: { net: Network; plan: Plan }) {
     const lines = p.sim.legs.map((l) =>
       l.kind === 'walk'
         ? `${fmtTime(l.start)} camina ${l.minutes} min de ${name(l.from)} a ${name(l.to)}`
-        : `${fmtTime(l.board)} sube a ${net.lines.get(l.line)!.name} en ${name(l.from)} (va al ${l.pct}%), baja en ${name(l.to)} a las ${fmtTime(l.alight)}`,
+        : `${fmtTime(l.board)} sube a ${net.lines.get(l.line)!.name} en ${name(l.from)} baja en ${name(l.to)} a las ${fmtTime(l.alight)}`,
     )
     const risks = p.scenarios.map((s) => `si pierdes ${net.lines.get(s.line)!.name}: +${s.delay} min`)
     return `${lines.join('. ')}. Llegada ${fmtTime(p.sim.arrival)}. Riesgos: ${risks.join('; ')}.`

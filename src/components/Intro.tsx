@@ -3,18 +3,18 @@ import { useCity } from '../lib/city'
 import { useNetwork, useOccupancy, type Reading } from '../lib/data'
 import { at, buildGeo, clamp, easeInOut, lerp, WALK_COLOR } from '../lib/geo'
 import { fmtTime, plan, type Network } from '../lib/planner'
-import { Icon, modeIcon, type IconName } from './icons'
+import { Icon, modeIcon, modeName, shortLine, type IconName } from './icons'
 import RouteMap, { GHOST, type Ghost } from './RouteMap'
 
 // Animación de entrada en bucle: desde la vista de toda la ciudad, la cámara sigue el viaje de
-// Trabajo a Casa calculado por el planeador. El reloj corre, la ruta se dibuja y en cada transbordo
-// aparece el siguiente transporte con su hora, su ocupación y lo que pasa si lo pierdes. Las rutas
-// alternas (las que no tomas) se dibujan en violeta, con su atraso. Se repite hasta que la persona
-// pulsa "Planear mi viaje".
+// Trabajo a Casa calculado por el planeador. En cada parada donde esperas un transporte el tiempo
+// se detiene un momento para que se lea qué sale, cuándo, cuánto esperas y qué pasa si lo pierdes.
+// Las rutas alternas (las que no tomas) se dibujan en violeta desde donde se separan de la tuya.
+// Se repite hasta que la persona pulsa "Planear mi viaje".
 
-const ANIM = 5800 // ms que dura el recorrido
-const HOLD = 1900 // ms que se queda el cuadro final antes de repetir
-const CYCLE = ANIM + HOLD
+const MOVE_MS = 5200 // ms de recorrido en movimiento
+const PAUSE_MS = 1300 // pausa en cada parada de conexión
+const HOLD = 2000 // ms que se queda el cuadro final antes de repetir
 const EMPTY: Reading[] = []
 
 const idsByName = (net: Network, name: string) =>
@@ -24,7 +24,7 @@ export default function Intro({ onDone }: { onDone: () => void }) {
   const { net, baseline, error } = useNetwork()
   const occ = useOccupancy(baseline, EMPTY)
   const reduced = useMemo(() => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false, [])
-  const [clock, setClock] = useState(reduced ? ANIM : 0) // ms dentro del ciclo
+  const [clock, setClock] = useState(reduced ? 1e9 : 0) // ms dentro del ciclo
   const [size, setSize] = useState({ w: window.innerWidth, h: window.innerHeight })
   const raf = useRef(0)
 
@@ -52,19 +52,45 @@ export default function Intro({ onDone }: { onDone: () => void }) {
   )
   const city = useCity(geo?.bounds)
 
-  const ready = !!geo && !!city
+  // Línea de tiempo con pausas: el reloj del mundo se detiene cuando llegas a esperar un transporte.
+  const timeline = useMemo(() => {
+    if (!best) return undefined
+    const start = best.sim.start
+    const tEnd = Math.max(best.sim.arrival, ...ghosts.map((g) => g.plan.sim.arrival))
+    const pauses = [
+      ...new Set(best.sim.legs.flatMap((l) => (l.kind === 'ride' ? [l.board - l.wait] : []))),
+    ].sort((a, b) => a - b)
+    const rate = MOVE_MS / (tEnd - start)
+    const anim = MOVE_MS + pauses.length * PAUSE_MS
+    const simAt = (ms: number) => {
+      let acc = 0
+      let cur = start
+      for (const t of pauses) {
+        const move = (t - cur) * rate
+        if (ms < acc + move) return cur + (ms - acc) / rate
+        acc += move
+        if (ms < acc + PAUSE_MS) return t
+        acc += PAUSE_MS
+        cur = t
+      }
+      return Math.min(tEnd, cur + (ms - acc) / rate)
+    }
+    return { start, tEnd, anim, cycle: anim + HOLD, simAt }
+  }, [best, ghosts])
+
+  const ready = !!geo && !!city && !!timeline
   useEffect(() => {
-    if (!ready || reduced) return
+    if (!ready || reduced || !timeline) return
     const t0 = performance.now()
     const tick = (now: number) => {
-      setClock((now - t0) % CYCLE)
+      setClock((now - t0) % timeline.cycle)
       raf.current = requestAnimationFrame(tick)
     }
     raf.current = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(raf.current)
-  }, [ready, reduced])
+  }, [ready, reduced, timeline])
 
-  if (!net || !best || !geo || !city) {
+  if (!net || !best || !geo || !city || !timeline) {
     return (
       <div className="fixed inset-0 z-50 grid place-items-center bg-void">
         <div className="text-center">
@@ -78,18 +104,16 @@ export default function Intro({ onDone }: { onDone: () => void }) {
   }
 
   const { sim } = best
-  // La línea de tiempo cubre hasta que llega la última alternativa, para que se vea su atraso completo.
-  const tEnd = Math.max(sim.arrival, ...ghosts.map((g) => g.plan.sim.arrival))
-  const p = clamp(clock / ANIM)
-  const now = sim.start + p * (tEnd - sim.start)
+  const now = timeline.simAt(clock)
+  const p = clamp((now - timeline.start) / (timeline.tEnd - timeline.start))
   const mine = Math.min(now, sim.arrival) // tu reloj se detiene cuando llegas
   const done = now >= sim.arrival
   const me = at(geo.track, now)
-  const fade = Math.min(1, clock / 350, (CYCLE - clock) / 450)
+  const fade = Math.min(1, clock / 350, (timeline.cycle - clock) / 450)
 
   // Cámara: empieza cerca del viaje y se aleja hasta mostrar toda la ciudad, encuadrada entre el
   // encabezado y la barra inferior.
-  const TOP = 130
+  const TOP = 150
   const BOTTOM = 215
   const pad = 150
   const b = geo.bounds
@@ -113,27 +137,38 @@ export default function Intro({ onDone }: { onDone: () => void }) {
   const lineOf = (id: string) => net.lines.get(id)!
   const stopName = (id: string) => net.stops.get(id)!.name
 
-  // Texto de estado del momento actual.
+  // Estado actual y aviso de cambio de ruta.
   let status = ''
   let statusIcon: IconName = 'clock'
-  for (const l of legs) {
+  let transfer = ''
+  legs.forEach((l, i) => {
     const from = l.kind === 'walk' ? l.start : l.board - l.wait
     const to = l.kind === 'walk' ? l.end : l.alight
-    if (mine < from || mine > to) continue
+    if (mine < from || mine > to) return
+    const prev = legs[i - 1]
     if (l.kind === 'walk') {
+      const next = legs[i + 1]
+      const target = next?.kind === 'ride' ? `${modeName(lineOf(next.line).mode)} ${shortLine(lineOf(next.line).name)}` : stopName(l.to)
       status = `Caminando ${l.minutes} min a ${stopName(l.to)}`
       statusIcon = 'walk'
-    } else if (mine < l.board) {
-      status = `Esperando ${lineOf(l.line).name} en ${stopName(l.from)}`
-      statusIcon = 'hourglass'
+      transfer = `CAMBIO DE RUTA · ahora ${target}`
     } else {
-      status = `En ${lineOf(l.line).name} hacia ${stopName(l.to)}`
-      statusIcon = modeIcon(lineOf(l.line).mode)
+      const line = lineOf(l.line)
+      const what = `${modeName(line.mode)} · ${shortLine(line.name)}`
+      if (mine < l.board) {
+        status = `Esperando el ${what} en ${stopName(l.from)}`
+        statusIcon = 'hourglass'
+        if (prev?.kind === 'walk') transfer = `CAMBIO DE RUTA · el ${modeName(line.mode)} sale a las ${fmtTime(l.board)}`
+      } else {
+        status = `En el ${what} hacia ${stopName(l.to)}`
+        statusIcon = modeIcon(line.mode)
+      }
     }
-  }
+  })
   if (done) {
     status = 'Llegaste a Casa'
     statusIcon = 'home'
+    transfer = ''
   }
 
   return (
@@ -142,8 +177,8 @@ export default function Intro({ onDone }: { onDone: () => void }) {
         <RouteMap net={net} geo={geo} plan={best} city={city} cam={cam} u={u} now={now} traveler chips ghosts={ghosts}
           className="absolute inset-0 h-full w-full" />
 
-        {/* Encabezado: ruta, reloj y estado */}
-        <div className="pointer-events-none absolute inset-x-0 top-0 bg-gradient-to-b from-void via-void/80 to-transparent px-5 pb-12 pt-5">
+        {/* Encabezado: ruta, reloj, estado y aviso de cambio de ruta */}
+        <div className="pointer-events-none absolute inset-x-0 top-0 bg-gradient-to-b from-void via-void/85 to-transparent px-5 pb-12 pt-5">
           <p className="label flex items-center gap-2 text-neon">
             <Icon name="work" size={14} /> Trabajo <Icon name="arrow" size={12} />
             <Icon name="home" size={14} style={{ color: '#ff9f1c' }} />
@@ -153,9 +188,16 @@ export default function Intro({ onDone }: { onDone: () => void }) {
             <p className="glow font-display text-5xl font-black tabular-nums tracking-wider text-neon">{fmtTime(Math.floor(mine))}</p>
             <p className="pb-2 font-display text-sm tabular-nums text-mute">+{Math.floor(mine - sim.start)} min</p>
           </div>
-          <p className="mt-1 flex h-5 items-center gap-2 text-sm text-ink">
-            <Icon name={statusIcon} size={16} className="text-neon" /> {status}
+          <p className="mt-1 flex min-h-5 items-center gap-2 text-sm text-ink">
+            <Icon name={statusIcon} size={16} className="shrink-0 text-neon" /> {status}
           </p>
+          <div className="mt-2 h-8">
+            {transfer && (
+              <span className="inline-flex items-center gap-2 rounded-full border border-warn bg-warn/15 px-3 py-1.5 font-display text-[11px] font-bold tracking-widest text-warn shadow-[0_0_18px_rgba(255,216,74,.5)]">
+                <Icon name="swap" size={15} /> {transfer}
+              </span>
+            )}
+          </div>
         </div>
 
         {/* Parte baja: línea de tiempo de tu viaje y leyenda */}
@@ -173,7 +215,11 @@ export default function Intro({ onDone }: { onDone: () => void }) {
               const color = l.kind === 'ride' ? lineOf(l.line).color : WALK_COLOR
               return (
                 <div key={i} className="flex" style={{ flexGrow: wait + dur, flexBasis: 0 }}>
-                  {wait > 0 && <div className="bg-white/10" style={{ flexGrow: wait, flexBasis: 0 }} />}
+                  {wait > 0 && (
+                    <div className="grid place-items-center bg-warn/15 text-warn" style={{ flexGrow: wait, flexBasis: 0 }} title={`Esperas ${wait} min`}>
+                      {wait >= 3 && <Icon name="hourglass" size={13} />}
+                    </div>
+                  )}
                   <div
                     className="flex items-center justify-center overflow-hidden rounded-sm text-void"
                     style={{ flexGrow: dur, flexBasis: 0, background: color, opacity: l.kind === 'walk' ? 0.6 : 1,
@@ -189,10 +235,11 @@ export default function Intro({ onDone }: { onDone: () => void }) {
           </div>
           <div className="mx-auto mt-3 flex max-w-xl flex-wrap items-center justify-center gap-x-5 gap-y-1 text-[11px] uppercase tracking-widest text-mute">
             <span className="flex items-center gap-2"><span className="h-0.5 w-6 rounded bg-neon shadow-[0_0_8px_#22d3ee]" /> Tu ruta</span>
+            <span className="flex items-center gap-2 text-warn"><Icon name="hourglass" size={12} /> Espera</span>
             {ghosts.map((g, i) => (
               <span key={i} className="flex items-center gap-2" style={{ color: GHOST }}>
                 <span className="h-0.5 w-6 rounded" style={{ background: `repeating-linear-gradient(90deg, ${GHOST} 0 5px, transparent 5px 9px)` }} />
-                Alterna · {g.delay > 0 ? `+${g.delay} min` : `${g.delay} min, más llena`}
+                Alterna · {g.delay > 0 ? `+${g.delay} min` : `${g.delay} min`}
               </span>
             ))}
           </div>

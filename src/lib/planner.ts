@@ -49,10 +49,19 @@ export type SimLeg =
 export type Sim = { legs: SimLeg[]; start: number; arrival: number }
 
 export type Severity = 'green' | 'yellow' | 'red'
+/** Cómo se mueve un transporte posterior si pierdes uno anterior (efecto en cadena). */
+export type ChainEffect = { legIndex: number; line: string; board: number; newBoard: number }
+
 export type Scenario = {
   legIndex: number
   line: string
   nextBoard: number
+  /** Minutos extra de espera hasta el siguiente transporte de esa línea. */
+  nextWait: number
+  /** Cuándo llegas si lo pierdes. */
+  newArrival: number
+  /** Los transportes siguientes que cambian de hora por perder este. */
+  chain: ChainEffect[]
   delay: number
   severity: Severity
   /** Si conviene dejar pasar este transporte: va lleno y el siguiente va holgado. */
@@ -200,10 +209,20 @@ export function planRoute(net: Network, route: RouteLeg[], start: number, occ: O
     const skippedLeg = skipped.legs[i] as Extract<SimLeg, { kind: 'ride' }>
     const delay = skipped.arrival - sim.arrival
     const nextPct = skippedLeg.pct
+    const chain: ChainEffect[] = []
+    skipped.legs.forEach((sl, j) => {
+      const ol = sim.legs[j]
+      if (j > i && sl.kind === 'ride' && ol.kind === 'ride' && sl.board !== ol.board) {
+        chain.push({ legIndex: j, line: sl.line, board: ol.board, newBoard: sl.board })
+      }
+    })
     scenarios.push({
       legIndex: i,
       line: leg.line,
       nextBoard: skippedLeg.board,
+      nextWait: skippedLeg.board - leg.board,
+      newArrival: skipped.arrival,
+      chain,
       delay,
       severity: severityOf(delay),
       letPass: leg.pct > LET_PASS_FULL && nextPct < LET_PASS_FREE,

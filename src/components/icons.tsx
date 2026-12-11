@@ -44,6 +44,17 @@ export function Icon({
   )
 }
 
+/** Nombre claro del tipo de transporte, para quien nunca ha usado la línea. */
+export const MODE_NAME: Record<string, string> = { metro: 'Metro', brt: 'BRT', bus: 'Camión' }
+export const MODE_HINT: Record<string, string> = {
+  metro: 'tren',
+  brt: 'autobús de carril exclusivo',
+  bus: 'camión urbano',
+}
+export const modeName = (mode: string) => MODE_NAME[mode] ?? mode
+/** "Línea 2 (Metro)" -> "Línea 2" */
+export const shortLine = (name: string) => name.replace(/\s*\(.*\)\s*$/, '')
+
 export const modeIcon = (mode: string): IconName => (mode === 'metro' ? 'metro' : mode === 'brt' ? 'brt' : 'bus')
 
 /** Insignia de una línea: ícono del tipo de transporte sobre su color neón. */
