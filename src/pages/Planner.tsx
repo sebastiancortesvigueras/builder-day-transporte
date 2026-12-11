@@ -1,6 +1,7 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { QRCodeSVG } from 'qrcode.react'
 import { useNetwork, useOccupancy, useReadings } from '../lib/data'
+import { supabase } from '../lib/supabase'
 import {
   ARRIVAL_MARGIN,
   fmtTime,
@@ -119,6 +120,7 @@ function Itinerary({ net, plan: p, mode, alternatives }: { net: Network; plan: P
           {s.total} min en total · {mode === 'comfy' ? 'priorizando ir menos apretado' : 'la llegada más temprana'}
           {alternatives > 0 && ` · ${alternatives} alternativa${alternatives > 1 ? 's' : ''} descartada${alternatives > 1 ? 's' : ''}`}
         </p>
+        <AiSummary net={net} plan={p} />
         {worst && worst.delay > 0 && (
           <p className={`mt-3 rounded-lg px-3 py-2 text-sm ${SEV[worst.severity].bg} ${SEV[worst.severity].text}`}>
             Tramo más delicado: <b>{lineName(worst.line)}</b>. Si lo pierdes, llegas {worst.delay} min más tarde.
@@ -173,8 +175,8 @@ function Leg({
   if (leg.kind === 'walk') {
     return (
       <li className="rounded-xl border border-dashed border-slate-300 bg-white px-4 py-3 text-sm text-slate-600">
-        <b className="text-slate-900">{fmtTime(leg.start)}</b> Camina {leg.minutes} min de {name(leg.from)} a{' '}
-        {name(leg.to)}.
+        <b className="text-slate-900">{fmtTime(leg.start)}</b> Camina {leg.minutes} min de {name(leg.from)} (
+        {lineName(net.stops.get(leg.from)!.line_id)}) a {name(leg.to)} ({lineName(net.stops.get(leg.to)!.line_id)}).
       </li>
     )
   }
@@ -225,4 +227,31 @@ function ShareReport() {
       </div>
     </section>
   )
+}
+
+/** Frase de Claude vía Edge Function. Si no está disponible, la tarjeta simplemente no aparece. */
+function AiSummary({ net, plan: p }: { net: Network; plan: Plan }) {
+  const [text, setText] = useState<string>()
+  const itinerary = useMemo(() => {
+    const name = (id: string) => net.stops.get(id)!.name
+    const lines = p.sim.legs.map((l) =>
+      l.kind === 'walk'
+        ? `${fmtTime(l.start)} camina ${l.minutes} min de ${name(l.from)} a ${name(l.to)}`
+        : `${fmtTime(l.board)} sube a ${net.lines.get(l.line)!.name} en ${name(l.from)} (va al ${l.pct}%), baja en ${name(l.to)} a las ${fmtTime(l.alight)}`,
+    )
+    const risks = p.scenarios.map((s) => `si pierdes ${net.lines.get(s.line)!.name}: +${s.delay} min`)
+    return `${lines.join('. ')}. Llegada ${fmtTime(p.sim.arrival)}. Riesgos: ${risks.join('; ')}.`
+  }, [net, p])
+
+  useEffect(() => {
+    let live = true
+    setText(undefined)
+    supabase.functions
+      .invoke('summarize', { body: { itinerary } })
+      .then(({ data, error }) => live && !error && data?.summary && setText(data.summary))
+    return () => { live = false }
+  }, [itinerary])
+
+  if (!text) return null
+  return <p className="mt-3 rounded-lg bg-slate-100 px-3 py-2 text-sm text-slate-800">✨ {text}</p>
 }
